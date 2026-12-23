@@ -1,0 +1,532 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ---------- Enums ----------
+enum Role {
+  CUSTOMER
+  ORGANIZER
+  ADMIN
+  EMPLOYEE
+}
+enum UserStatus {
+  ACTIVE
+  SUSPENDED
+}
+enum ApprovalStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+enum EventMode {
+  FIXED_SEATING
+  GENERAL_ADMISSION
+}
+enum EventStatus {
+  DRAFT
+  PUBLISHED
+  COMPLETED
+  CANCELLED
+}
+enum SeatStatus {
+  AVAILABLE
+  RESERVED
+  BOOKED
+  UNAVAILABLE
+}
+enum DepositMode {
+  NONE
+  FIXED
+  PERCENT
+}
+enum RefundType {
+  NO_REFUND
+  FULL
+  PARTIAL
+  CUSTOM
+}
+enum HoldStatus {
+  ACTIVE
+  EXPIRED
+  CONVERTED
+  RELEASED
+}
+enum BookingStatus {
+  CONFIRMED
+  AWAITING_CUSTOMER_DECISION
+  COMPLETED
+  CANCELLED_BY_CUSTOMER
+  CANCELLED_BY_ORGANIZER
+  CANCELLED_UNPAID_BALANCE
+  CANCELLED_AFTER_DECISION
+}
+enum PaymentSummary {
+  UNPAID
+  PARTIALLY_PAID
+  PAID
+  REFUNDED
+}
+enum PaymentType {
+  DEPOSIT
+  FULL
+  BALANCE
+  PRICE_DIFFERENCE
+  REFUND
+}
+enum PaymentReason {
+  NONE
+  CUSTOMER_CANCELLATION
+  UNPAID_BALANCE_AUTO_CANCEL
+  EVENT_CANCELLED
+  LATE_PAYMENT_REFUND
+  LATE_PAYMENT_PRICE_DIFFERENCE
+  EVENT_RESCHEDULED
+  CUSTOM_POLICY_REVIEW
+}
+enum PaymentStatus {
+  PENDING
+  SUCCEEDED
+  FAILED
+}
+enum RefundRequestStatus {
+  PENDING_ORGANIZER_REVIEW
+  ESCALATED_TO_ADMIN
+  APPROVED
+  REJECTED
+  PROCESSED
+}
+enum TicketStatus {
+  ISSUED
+  USED
+  VOID
+}
+enum OutboxStatus {
+  PENDING
+  SENT
+  FAILED
+}
+
+// ---------- Identity ----------
+// Better Auth tables (Session, Account, Verification) are at the end of this section.
+model User {
+  id              String     @id @default(uuid())
+  email           String     @unique
+  name            String
+  role            Role       @default(CUSTOMER)
+  status          UserStatus @default(ACTIVE)
+  preferredLocale String     @default("ar")
+  emailVerified   Boolean    @default(false)
+  image           String?
+  createdAt       DateTime   @default(now())
+  updatedAt       DateTime   @updatedAt
+
+  sessions         Session[]
+  accounts         Account[]
+  organizerProfile OrganizerProfile?        @relation("OrganizerUser")
+  reviewedOrganizers OrganizerProfile[]     @relation("OrganizerReviewer")
+  bookings         Booking[]
+  holds            Hold[]
+  assignments      EventStaffAssignment[]   @relation("AssignmentEmployee")
+  assignmentsMade  EventStaffAssignment[]   @relation("AssignmentAssigner")
+  eventsCancelled  Event[]                  @relation("EventCancelledBy")
+  paymentsCollected Payment[]               @relation("PaymentCollector")
+  refundsReviewed  RefundRequest[]          @relation("RefundReviewer")
+  ticketsCheckedIn Ticket[]                 @relation("TicketCheckedInBy")
+  outbox           EmailOutbox[]
+  auditLogs        AuditLog[]
+}
+
+model Session {
+  id        String   @id @default(uuid())
+  expiresAt DateTime
+  token     String   @unique
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  ipAddress String?
+  userAgent String?
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model Account {
+  id                    String    @id @default(uuid())
+  accountId             String
+  providerId            String
+  userId                String
+  user                  User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  accessToken           String?
+  refreshToken          String?
+  idToken               String?
+  accessTokenExpiresAt  DateTime?
+  refreshTokenExpiresAt DateTime?
+  scope                 String?
+  password              String?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  @@index([userId])
+}
+
+model Verification {
+  id         String   @id @default(uuid())
+  identifier String
+  value      String
+  expiresAt  DateTime
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@index([identifier])
+}
+
+model OrganizerProfile {
+  id              String         @id @default(uuid())
+  userId          String         @unique
+  user            User           @relation("OrganizerUser", fields: [userId], references: [id])
+  approvalStatus  ApprovalStatus @default(PENDING)
+  rejectionReason String?
+  reviewedById    String?
+  reviewedBy      User?          @relation("OrganizerReviewer", fields: [reviewedById], references: [id])
+  reviewedAt      DateTime?
+  layouts         SeatLayout[]
+  events          Event[]
+}
+
+// ---------- Catalogue ----------
+model Venue {
+  id      String @id @default(uuid())
+  nameEn  String
+  nameAr  String
+  address String
+  halls   Hall[]
+}
+
+model Hall {
+  id       String       @id @default(uuid())
+  venueId  String
+  venue    Venue        @relation(fields: [venueId], references: [id])
+  nameEn   String
+  nameAr   String
+  capacity Int
+  layouts  SeatLayout[]
+  events   Event[]
+
+  @@index([venueId])
+}
+
+model EventCategory {
+  id     String  @id @default(uuid())
+  nameEn String
+  nameAr String
+  events Event[]
+}
+
+// ---------- Layouts (organizer owned) ----------
+model SeatLayout {
+  id          String           @id @default(uuid())
+  hallId      String
+  hall        Hall             @relation(fields: [hallId], references: [id])
+  organizerId String
+  organizer   OrganizerProfile @relation(fields: [organizerId], references: [id])
+  name        String
+  sections    LayoutSection[]
+  events      Event[]
+
+  @@index([organizerId])
+}
+
+model LayoutSection {
+  id       String       @id @default(uuid())
+  layoutId String
+  layout   SeatLayout   @relation(fields: [layoutId], references: [id], onDelete: Cascade)
+  name     String
+  seats    LayoutSeat[]
+}
+
+model LayoutSeat {
+  id         String        @id @default(uuid())
+  sectionId  String
+  section    LayoutSection @relation(fields: [sectionId], references: [id], onDelete: Cascade)
+  rowLabel   String
+  seatNumber Int
+  label      String
+  eventSeats EventSeat[]
+
+  @@unique([sectionId, rowLabel, seatNumber])
+}
+
+// ---------- Events ----------
+model Event {
+  id                 String           @id @default(uuid())
+  organizerId        String
+  organizer          OrganizerProfile @relation(fields: [organizerId], references: [id])
+  categoryId         String
+  category           EventCategory    @relation(fields: [categoryId], references: [id])
+  hallId             String
+  hall               Hall             @relation(fields: [hallId], references: [id])
+  layoutId           String?
+  layout             SeatLayout?      @relation(fields: [layoutId], references: [id])
+  mode               EventMode
+  status             EventStatus      @default(DRAFT)
+  titleEn            String?
+  titleAr            String?
+  descriptionEn      String?
+  descriptionAr      String?
+  startsAt           DateTime
+  cancelledAt        DateTime?
+  cancelledById      String?
+  cancelledBy        User?            @relation("EventCancelledBy", fields: [cancelledById], references: [id])
+  cancellationReason String?
+  createdAt          DateTime         @default(now())
+  updatedAt          DateTime         @updatedAt
+
+  policy     EventPolicy?
+  categories TicketCategory[]
+  seats      EventSeat[]
+  staff      EventStaffAssignment[]
+  notices    EventRescheduleNotice[]
+  bookings   Booking[]
+  holds      Hold[]
+
+  @@index([organizerId, status])
+  @@index([status, startsAt])
+}
+
+model EventPolicy {
+  id                   String      @id @default(uuid())
+  eventId              String      @unique
+  event                Event       @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  depositMode          DepositMode @default(NONE)
+  depositValue         Int         @default(0)
+  balanceDeadline      DateTime?
+  maxPerBooking        Int
+  refundType           RefundType
+  refundPercent        Int?
+  customTermsEn        String?
+  customTermsAr        String?
+  cancellationDeadline DateTime
+  holdMinutes          Int         @default(10)
+}
+
+model TicketCategory {
+  id           String        @id @default(uuid())
+  eventId      String
+  event        Event         @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  name         String
+  priceMinor   Int
+  capacity     Int?
+  soldQuantity Int           @default(0)
+  seats        EventSeat[]
+  items        BookingItem[]
+  holdItems    HoldItem[]
+
+  @@index([eventId])
+}
+
+model EventSeat {
+  id            String         @id @default(uuid())
+  eventId       String
+  event         Event          @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  layoutSeatId  String
+  layoutSeat    LayoutSeat     @relation(fields: [layoutSeatId], references: [id])
+  categoryId    String
+  category      TicketCategory @relation(fields: [categoryId], references: [id])
+  status        SeatStatus     @default(AVAILABLE)
+  holdId        String?
+  hold          Hold?          @relation(fields: [holdId], references: [id])
+  holdExpiresAt DateTime?
+  bookingItems  BookingItem[]
+  holdItems     HoldItem[]
+
+  @@unique([eventId, layoutSeatId])
+  @@index([eventId, status])
+}
+
+model EventStaffAssignment {
+  id           String @id @default(uuid())
+  eventId      String
+  event        Event  @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  employeeId   String
+  employee     User   @relation("AssignmentEmployee", fields: [employeeId], references: [id])
+  assignedById String
+  assignedBy   User   @relation("AssignmentAssigner", fields: [assignedById], references: [id])
+
+  @@unique([eventId, employeeId])
+}
+
+model EventRescheduleNotice {
+  id           String   @id @default(uuid())
+  eventId      String
+  event        Event    @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  oldStartsAt  DateTime
+  newStartsAt  DateTime
+  notifiedAt   DateTime
+  windowEndsAt DateTime
+
+  @@index([eventId])
+}
+
+// ---------- Holds ----------
+model Hold {
+  id        String      @id @default(uuid())
+  userId    String
+  user      User        @relation(fields: [userId], references: [id])
+  eventId   String
+  event     Event       @relation(fields: [eventId], references: [id])
+  status    HoldStatus  @default(ACTIVE)
+  expiresAt DateTime
+  createdAt DateTime    @default(now())
+  items     HoldItem[]
+  seats     EventSeat[]
+
+  @@index([status, expiresAt])
+}
+
+model HoldItem {
+  id          String         @id @default(uuid())
+  holdId      String
+  hold        Hold           @relation(fields: [holdId], references: [id], onDelete: Cascade)
+  categoryId  String
+  category    TicketCategory @relation(fields: [categoryId], references: [id])
+  eventSeatId String?
+  eventSeat   EventSeat?     @relation(fields: [eventSeatId], references: [id])
+  quantity    Int            @default(1)
+
+  @@index([holdId])
+}
+
+// ---------- Bookings and money ----------
+model Booking {
+  id               String         @id @default(uuid())
+  userId           String
+  user             User           @relation(fields: [userId], references: [id])
+  eventId          String
+  event            Event          @relation(fields: [eventId], references: [id])
+  status           BookingStatus  @default(CONFIRMED)
+  paymentSummary   PaymentSummary @default(UNPAID)
+  totalMinor       Int
+  paidMinor        Int            @default(0)
+  refundedMinor    Int            @default(0)
+  remainingMinor   Int
+  balanceDueAt     DateTime?
+  decisionDeadline DateTime?
+  policySnapshot   Json
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+
+  items          BookingItem[]
+  payments       Payment[]
+  refundRequests RefundRequest[]
+
+  @@index([userId])
+  @@index([eventId, status])
+  @@index([status, balanceDueAt])
+}
+
+model BookingItem {
+  id             String         @id @default(uuid())
+  bookingId      String
+  booking        Booking        @relation(fields: [bookingId], references: [id])
+  categoryId     String
+  category       TicketCategory @relation(fields: [categoryId], references: [id])
+  eventSeatId    String?
+  eventSeat      EventSeat?     @relation(fields: [eventSeatId], references: [id])
+  quantity       Int            @default(1)
+  unitPriceMinor Int
+  // false once the booking is cancelled; the partial unique index on
+  // (eventSeatId) WHERE active lets a released seat be sold again.
+  active         Boolean        @default(true)
+  tickets        Ticket[]
+
+  @@index([bookingId])
+  @@index([eventSeatId])
+}
+
+model Payment {
+  id                String        @id @default(uuid())
+  bookingId         String
+  booking           Booking       @relation(fields: [bookingId], references: [id])
+  type              PaymentType
+  reason            PaymentReason @default(NONE)
+  amountMinor       Int
+  status            PaymentStatus @default(PENDING)
+  originalPaymentId String?
+  originalPayment   Payment?      @relation("PaymentRefunds", fields: [originalPaymentId], references: [id])
+  refunds           Payment[]     @relation("PaymentRefunds")
+  gatewayRef        String?
+  idempotencyKey    String        @unique
+  collectedById     String?
+  collectedBy       User?         @relation("PaymentCollector", fields: [collectedById], references: [id])
+  createdAt         DateTime      @default(now())
+
+  @@index([bookingId])
+  @@index([status, type])
+}
+
+model RefundRequest {
+  id                  String              @id @default(uuid())
+  bookingId           String
+  booking             Booking             @relation(fields: [bookingId], references: [id])
+  status              RefundRequestStatus @default(PENDING_ORGANIZER_REVIEW)
+  approvedAmountMinor Int?
+  note                String?
+  reviewedById        String?
+  reviewedBy          User?               @relation("RefundReviewer", fields: [reviewedById], references: [id])
+  escalatedAt         DateTime?
+  createdAt           DateTime            @default(now())
+
+  @@index([status, createdAt])
+}
+
+// ---------- Tickets ----------
+model Ticket {
+  id            String       @id @default(uuid())
+  bookingItemId String
+  bookingItem   BookingItem  @relation(fields: [bookingItemId], references: [id])
+  code          String       @unique
+  status        TicketStatus @default(ISSUED)
+  checkedInAt   DateTime?
+  checkedInById String?
+  checkedInBy   User?        @relation("TicketCheckedInBy", fields: [checkedInById], references: [id])
+
+  @@index([bookingItemId])
+}
+
+// ---------- Operations ----------
+model EmailOutbox {
+  id        String       @id @default(uuid())
+  userId    String
+  user      User         @relation(fields: [userId], references: [id])
+  template  String
+  locale    String
+  payload   Json
+  status    OutboxStatus @default(PENDING)
+  attempts  Int          @default(0)
+  sendAfter DateTime     @default(now())
+
+  @@index([status, sendAfter])
+}
+
+model AuditLog {
+  id       String   @id @default(uuid())
+  actorId  String?
+  actor    User?    @relation(fields: [actorId], references: [id])
+  action   String
+  entity   String
+  entityId String
+  details  Json?
+  at       DateTime @default(now())
+
+  @@index([entity, entityId])
+}
+
+model SystemSetting {
+  key   String @id
+  value String
+}
