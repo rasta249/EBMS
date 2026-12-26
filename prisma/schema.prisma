@@ -189,6 +189,8 @@ model OrganizerProfile {
   id              String         @id @default(uuid())
   userId          String         @unique
   user            User           @relation("OrganizerUser", fields: [userId], references: [id])
+  organizationName String
+  phone            String?
   approvalStatus  ApprovalStatus @default(PENDING)
   rejectionReason String?
   reviewedById    String?

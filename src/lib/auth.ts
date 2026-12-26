@@ -9,7 +9,12 @@ export const auth = betterAuth({
   emailAndPassword: {
     enabled: true,
     minPasswordLength: 8,
-    requireEmailVerification: true, // D5: customers must verify their email
+    requireEmailVerification: true, // D5
+    resetPasswordTokenExpiresIn: 60 * 60 * 24, // 24 hours (also used for employee activation links)
+    // DEV ONLY: prints the link in the terminal. Replaced by the SMTP email outbox (T4) later.
+    sendResetPassword: async ({ user, url }) => {
+      console.log(`\n[DEV] Password / activation link for ${user.email}:\n${url}\n`);
+    },
   },
 
   emailVerification: {
